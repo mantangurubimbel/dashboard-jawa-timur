@@ -3,8 +3,12 @@
 import { formatCurrency, formatNumber } from "@/lib/format";
 import { AgentPerformance } from "@/lib/types";
 import type { AgentProductRevenueRow } from "@/lib/analytics-data";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
+
+type SortKey = "agent" | "branch" | "revenue" | "newTxn" | "secondary" | "productivity";
+type SortDirection = "asc" | "desc";
 
 export function AgentPerformanceTable({
   data,
@@ -17,15 +21,38 @@ export function AgentPerformanceTable({
   productivityWeekdays?: number;
   showRevenuePerNewTxn?: boolean;
 }) {
-  const sortedRows = data
-    .slice()
-    .sort((a, b) => b.revenueNonBulkBuying - a.revenueNonBulkBuying || a.agent.localeCompare(b.agent));
-  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({ key: "revenue", direction: "desc" });
   const [hoveredAgent, setHoveredAgent] = useState<AgentPerformance | null>(null);
   const [tooltipPosition, setTooltipPosition] = useState({ top: 0, left: 0 });
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pageCount = Math.max(1, Math.ceil(sortedRows.length / 20));
-  const rows = sortedRows.slice((page - 1) * 20, page * 20);
+  const sortedRows = useMemo(() => {
+    const direction = sort.direction === "asc" ? 1 : -1;
+    return data.slice().sort((left, right) => {
+      let comparison = 0;
+      if (sort.key === "agent") comparison = left.agent.localeCompare(right.agent);
+      else if (sort.key === "branch") comparison = left.branch.localeCompare(right.branch);
+      else if (sort.key === "revenue") comparison = left.revenueNonBulkBuying - right.revenueNonBulkBuying;
+      else if (sort.key === "newTxn") comparison = left.newTxnNonBulkBuying - right.newTxnNonBulkBuying;
+      else if (sort.key === "secondary") {
+        comparison = showRevenuePerNewTxn
+          ? (left.newTxnNonBulkBuying ? left.revenueNewTxnNonBulkBuying / left.newTxnNonBulkBuying : 0) -
+            (right.newTxnNonBulkBuying ? right.revenueNewTxnNonBulkBuying / right.newTxnNonBulkBuying : 0)
+          : left.transactionsNonBulkBuying - right.transactionsNonBulkBuying;
+      } else {
+        comparison = productivityWeekdays === undefined
+          ? left.schools - right.schools
+          : left.newTxnNonBulkBuying - right.newTxnNonBulkBuying;
+      }
+      return comparison * direction || left.agent.localeCompare(right.agent) || left.branch.localeCompare(right.branch);
+    });
+  }, [data, productivityWeekdays, showRevenuePerNewTxn, sort]);
+
+  const setSortKey = (key: SortKey) => {
+    setSort((current) => current.key === key
+      ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
+      : { key, direction: key === "agent" || key === "branch" ? "asc" : "desc" });
+    setHoveredAgent(null);
+  };
 
   const updateTooltipPosition = useCallback(() => {
     const header = document.querySelector<HTMLElement>("[data-agent-branch-header]");
@@ -69,23 +96,31 @@ export function AgentPerformanceTable({
         <table className="w-full min-w-[760px] border-collapse text-left text-sm">
           <thead className="bg-slate-100 text-xs uppercase text-slate-500">
             <tr>
-              {[
-                "Rank",
-                "Agent",
-                "Branch",
-                "Non-Bulk Revenue",
-                "New Non-Bulk Txn",
-                showRevenuePerNewTxn ? "AOV New Txn" : "Txn Non Bulk",
-                productivityWeekdays === undefined ? "Schools" : "Productivity",
-              ].map((label, index) => (
-                <th key={label} data-agent-branch-header={label === "Branch" ? true : undefined} className={`sticky top-0 z-10 bg-slate-100 px-3 py-2 font-semibold ${index >= 3 ? "text-right" : ""}`}>{label}</th>
-              ))}
+              <th className="sticky top-0 z-10 bg-slate-100 px-3 py-2 font-semibold">Rank</th>
+              {([
+                ["Agent", "agent"],
+                ["Branch", "branch"],
+                ["Non-Bulk Revenue", "revenue"],
+                ["New Non-Bulk Txn", "newTxn"],
+                [showRevenuePerNewTxn ? "AOV New Txn" : "Txn Non Bulk", "secondary"],
+                [productivityWeekdays === undefined ? "Schools" : "Productivity", "productivity"],
+              ] as [string, SortKey][]).map(([label, key], index) => {
+                const active = sort.key === key;
+                return (
+                  <th key={label} data-agent-branch-header={label === "Branch" ? true : undefined} className={`sticky top-0 z-10 bg-slate-100 px-3 py-2 font-semibold ${index >= 2 ? "text-right" : ""}`}>
+                    <button type="button" onClick={() => setSortKey(key)} className={`inline-flex items-center gap-1 ${index >= 2 ? "justify-end" : ""} hover:text-slate-950`}>
+                      {label}
+                      {active ? (sort.direction === "asc" ? <ArrowUp className="h-3.5 w-3.5" aria-label="Sorted ascending" /> : <ArrowDown className="h-3.5 w-3.5" aria-label="Sorted descending" />) : <ChevronsUpDown className="h-3.5 w-3.5 text-slate-400" aria-hidden />}
+                    </button>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.map((row, index) => (
+            {sortedRows.map((row, index) => (
               <tr key={`${row.agent}-${row.branch}-${index}`} className="transition-colors hover:bg-slate-50">
-              <td className="px-3 py-2 font-semibold text-slate-500">{(page - 1) * 20 + index + 1}</td>
+              <td className="px-3 py-2 font-semibold text-slate-500">{index + 1}</td>
                 <td className="px-3 py-2 font-medium text-slate-800">
                   <span
                     className="cursor-default"
@@ -118,17 +153,12 @@ export function AgentPerformanceTable({
                 </td>
               </tr>
             ))}
-            {!rows.length ? <tr><td colSpan={7} className="px-3 py-10 text-center text-slate-500">No agent data matches this filter.</td></tr> : null}
+            {!sortedRows.length ? <tr><td colSpan={7} className="px-3 py-10 text-center text-slate-500">No agent data matches this filter.</td></tr> : null}
           </tbody>
         </table>
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-xs text-slate-500">
-        <span>{formatNumber(sortedRows.length)} agent - {page} from {pageCount} pages</span>
-        {pageCount > 1 ? <div className="flex items-center gap-2">
-          <button type="button" disabled={page === 1} onClick={() => { setHoveredAgent(null); setPage((value) => value - 1); }} className="rounded border border-slate-300 px-2.5 py-1 disabled:opacity-40">Prev</button>
-          <span className="whitespace-nowrap font-medium text-slate-700">{page} / {pageCount}</span>
-          <button type="button" disabled={page === pageCount} onClick={() => { setHoveredAgent(null); setPage((value) => value + 1); }} className="rounded border border-slate-300 px-2.5 py-1 disabled:opacity-40">Next</button>
-        </div> : null}
+      <div className="border-t border-slate-200 pt-3 text-xs text-slate-500">
+        <span>{formatNumber(sortedRows.length)} agents displayed</span>
       </div>
       {hoveredAgent ? createPortal(
         <div
