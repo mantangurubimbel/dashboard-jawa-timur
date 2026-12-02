@@ -1,6 +1,8 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { LAST_ACTIVITY_COOKIE, LAST_ACTIVITY_COOKIE_MAX_AGE_SECONDS } from "@/lib/auto-logout";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseAuthServerClient } from "@/lib/supabase-auth";
 import { recordUserLogin } from "@/lib/admin-audit";
@@ -20,6 +22,14 @@ export async function signIn(formData: FormData) {
     redirect("/login?error=Invalid%20email%20or%20password.");
   }
 
+  // Start a fresh idle clock so a stale timestamp from an earlier session
+  // does not immediately trigger the idle auto logout.
+  (await cookies()).set(LAST_ACTIVITY_COOKIE, String(Date.now()), {
+    path: "/",
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: LAST_ACTIVITY_COOKIE_MAX_AGE_SECONDS,
+  });
   await recordUserLogin({ userId: data.user?.id, email });
   redirect("/executive-summary");
 }

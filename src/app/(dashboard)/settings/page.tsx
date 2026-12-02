@@ -11,6 +11,8 @@ import { SettingsTabs } from "@/components/settings-tabs";
 import { SettingsTargetTable } from "@/components/settings-target-table";
 import { getSettingsTargetData } from "@/lib/settings-target-data";
 import { AdminActivityLog } from "@/components/admin-activity-log";
+import { AutoLogoutSettingsForm } from "@/components/auto-logout-settings-form";
+import { getAutoLogoutSettings } from "@/lib/auto-logout-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +28,7 @@ export default async function SettingsPage() {
   // This timestamp intentionally reflects the current request time so the
   // report always covers a rolling 72-hour window.
   const loginCutoff = new Date(new Date().getTime() - 72 * 60 * 60 * 1000).toISOString();
-  const [users, branches, roles, userRows, positionRows, userBranchRows, branchRows, maintenanceRows, targetData, loginRows, auditRows] = await Promise.all([
+  const [users, branches, roles, userRows, positionRows, userBranchRows, branchRows, maintenanceRows, targetData, loginRows, auditRows, autoLogoutSettings] = await Promise.all([
     fetchCount("t_app_user"),
     fetchCount("t_branch", `&branch_id=not.in.(${DASHBOARD_EXCLUDED_BRANCH_IDS.join(",")})`),
     fetchCount("t_role"),
@@ -38,6 +40,7 @@ export default async function SettingsPage() {
     getSettingsTargetData(),
     supabaseRestFetch(`t_user_login_log?select=user_id,email,logged_in_at&logged_in_at=gte.${encodeURIComponent(loginCutoff)}&order=logged_in_at.desc&limit=5000`),
     supabaseRestFetch("t_admin_audit_log?select=id,actor_email,action,target_type,target_id,created_at&order=created_at.desc&limit=200"),
+    getAutoLogoutSettings(),
   ]);
   const maintenance = maintenanceRows.ok
     ? ((await maintenanceRows.json()) as { is_active?: boolean; message?: string }[])[0]
@@ -138,6 +141,7 @@ export default async function SettingsPage() {
             </div>
           </form>
             </div>
+            <AutoLogoutSettingsForm settings={autoLogoutSettings} />
             <AdminActivityLog loginActivity={loginActivity} auditEntries={auditEntries} />
           </div>
         )}

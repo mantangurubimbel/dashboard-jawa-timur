@@ -5,6 +5,7 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase-server";
 import { DASHBOARD_EXCLUDED_BRANCH_IDS } from "@/lib/dashboard-access";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { isValidIdleTimeoutMinutes } from "@/lib/auto-logout";
 
 export async function toggleRevenueDashboardAccess(formData: FormData) {
   const { user } = await requireAdmin();
@@ -89,6 +90,27 @@ export async function toggleDashboardMaintenance(formData: FormData) {
   await recordAdminAuditLog({ actorUserId: user.id, actorEmail: user.email!, action: "toggle_maintenance", targetType: "maintenance", targetId: "1", metadata: { isActive } });
   revalidatePath("/settings");
   revalidatePath("/maintenance");
+}
+
+export async function updateAutoLogoutSettings(formData: FormData) {
+  const { user } = await requireAdmin();
+  const enabled = String(formData.get("auto_logout_enabled") ?? "") === "true";
+  const idleTimeoutMinutes = Number(formData.get("idle_timeout_minutes"));
+  // Same bounds as the database check constraint (5 minutes to 24 hours).
+  if (!isValidIdleTimeoutMinutes(idleTimeoutMinutes)) {
+    throw new Error("Invalid auto logout duration.");
+  }
+
+  const { error } = await createSupabaseServiceRoleClient()
+    .from("t_dashboard_session_setting")
+    .upsert(
+      { id: 1, auto_logout_enabled: enabled, idle_timeout_minutes: idleTimeoutMinutes },
+      { onConflict: "id" },
+    );
+  if (error) throw new Error(`Failed to update auto logout settings: ${error.message}`);
+  await recordAdminAuditLog({ actorUserId: user.id, actorEmail: user.email!, action: "update_auto_logout", targetType: "session_setting", targetId: "1", metadata: { enabled, idleTimeoutMinutes } });
+  // The policy is read by the dashboard layout for every page.
+  revalidatePath("/", "layout");
 }
 
 const targetTables = {

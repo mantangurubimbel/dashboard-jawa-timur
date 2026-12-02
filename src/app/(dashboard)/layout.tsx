@@ -3,6 +3,7 @@ import { createSupabaseAuthServerClient } from "@/lib/supabase-auth";
 import { redirect } from "next/navigation";
 import { getDashboardUserContext } from "@/lib/dashboard-access";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase-server";
+import { getAutoLogoutSettings } from "@/lib/auto-logout-settings";
 
 export default async function DashboardLayout({
   children,
@@ -17,21 +18,25 @@ export default async function DashboardLayout({
     redirect("/login?error=This%20account%20does%20not%20have%20access%20to%20the%20Revenue%20Dashboard.");
   }
 
-  if (!context.isAdmin) {
-    const { data: maintenance } = await createSupabaseServiceRoleClient()
-      .from("t_dashboard_maintenance")
-      .select("is_active")
-      .eq("id", 1)
-      .maybeSingle();
-    if (maintenance?.is_active) {
-      redirect("/maintenance");
-    }
+  const [maintenanceResult, autoLogout] = await Promise.all([
+    context.isAdmin
+      ? Promise.resolve(null)
+      : createSupabaseServiceRoleClient()
+          .from("t_dashboard_maintenance")
+          .select("is_active")
+          .eq("id", 1)
+          .maybeSingle(),
+    getAutoLogoutSettings(),
+  ]);
+  if (maintenanceResult?.data?.is_active) {
+    redirect("/maintenance");
   }
 
   return (
     <AppShell
       userName={context.profile?.name ?? undefined}
       email={context.user.email}
+      autoLogout={autoLogout}
     >
       {children}
     </AppShell>
