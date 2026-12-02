@@ -28,6 +28,13 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { AccountMenu } from "@/components/account-menu";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { createClient } from "@/lib/supabase";
+import {
+  AutoLogoutSettings,
+  IDLE_LOGOUT_MESSAGE_PATH,
+  LAST_ACTIVITY_COOKIE,
+  LAST_ACTIVITY_COOKIE_MAX_AGE_SECONDS,
+  parseLastActivity,
+} from "@/lib/auto-logout";
 
 const navigation = [
   { href: "/executive-summary", label: "Executive Summary", icon: TrendingUp },
@@ -59,11 +66,14 @@ export function AppShell({
   children,
   userName,
   email,
+  autoLogout,
 }: {
   children: ReactNode;
   userName?: string | null;
   email?: string | null;
+  autoLogout: AutoLogoutSettings;
 }) {
+  const { enabled: autoLogoutEnabled, idleTimeoutMinutes } = autoLogout;
   const pathname = usePathname();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
@@ -92,29 +102,64 @@ export function AppShell({
   }, [mobileMenuOpen]);
 
   useEffect(() => {
-    const idleLimitMs = 30 * 60 * 1000;
-    let timer: number | undefined;
+    // The last-activity timestamp lives in a cookie shared by all tabs, so
+    // activity in one tab keeps every tab (and the server proxy) alive.
+    const readLastActivity = () => {
+      const prefix = `${LAST_ACTIVITY_COOKIE}=`;
+      const entry = document.cookie.split("; ").find((cookie) => cookie.startsWith(prefix));
+      return parseLastActivity(entry?.slice(prefix.length));
+    };
+    const writeLastActivity = (timestamp: number) => {
+      const secure = window.location.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `${LAST_ACTIVITY_COOKIE}=${timestamp}; Path=/; Max-Age=${LAST_ACTIVITY_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secure}`;
+    };
+
+    let lastWrite = 0;
+    const markActivity = () => {
+      const now = Date.now();
+      // Throttle cookie writes; high-frequency events such as mousemove only
+      // need to move the clock forward every few seconds.
+      if (now - lastWrite < 5000) return;
+      lastWrite = now;
+      writeLastActivity(now);
+    };
+
+    // Activity is always tracked, even while auto logout is disabled, so that
+    // enabling it later does not sign out users who were active meanwhile.
+    const events: (keyof WindowEventMap)[] = ["pointerdown", "pointermove", "keydown", "touchstart", "scroll", "wheel"];
+    events.forEach((event) => window.addEventListener(event, markActivity, { passive: true }));
+    if (readLastActivity() === null) markActivity();
+
+    let interval: number | undefined;
     let signingOut = false;
-    const resetTimer = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(async () => {
-        if (signingOut) return;
-        signingOut = true;
-        try {
-          await createClient().auth.signOut();
-        } finally {
-          router.replace("/login?error=Session%20expired%20after%2030%20minutes%20of%20inactivity.");
-        }
-      }, idleLimitMs);
+    const checkIdle = async () => {
+      if (!autoLogoutEnabled || signingOut) return;
+      const lastActivity = readLastActivity() ?? Date.now();
+      if (Date.now() - lastActivity <= idleTimeoutMinutes * 60 * 1000) return;
+      signingOut = true;
+      try {
+        // Only end the session on this browser, not on other devices.
+        await createClient().auth.signOut({ scope: "local" });
+      } finally {
+        router.replace(IDLE_LOGOUT_MESSAGE_PATH(idleTimeoutMinutes));
+      }
     };
-    const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown", "touchstart", "scroll"];
-    events.forEach((event) => window.addEventListener(event, resetTimer, { passive: true }));
-    resetTimer();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") void checkIdle();
+    };
+    if (autoLogoutEnabled) {
+      interval = window.setInterval(() => void checkIdle(), 15 * 1000);
+      // Timers are throttled in background tabs and paused during sleep, so
+      // re-check as soon as the tab becomes visible again.
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      events.forEach((event) => window.removeEventListener(event, resetTimer));
+      if (interval !== undefined) window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      events.forEach((event) => window.removeEventListener(event, markActivity));
     };
-  }, [router]);
+  }, [router, autoLogoutEnabled, idleTimeoutMinutes]);
 
   const renderNavigation = (isMobile = false) =>
     navigation.map((item) => {
